@@ -50,7 +50,7 @@ class LightGBMModel(BaseModel):
     def predict(self, horizon: int, alpha: float = 0.1,
                 cov: Covariates | None = None) -> Forecast:
         history = self.y_.copy()
-        freq = pd.infer_freq(history.index) or "H"
+        freq = pd.infer_freq(history.index) or "h"
         fut_cov = cov or self.cov_
         means, los, his = [], [], []
         for _ in range(horizon):
@@ -63,7 +63,7 @@ class LightGBMModel(BaseModel):
             X_next = pd.concat(
                 [pd.DataFrame([lag_row], index=idx), cal, covs], axis=1)
             X_next = (X_next.reindex(columns=self.feat_)
-                            .fillna(method="ffill").fillna(0.0))
+                            .ffill().fillna(0.0))
             mu = float(self.mean_.predict(X_next)[0])
             lo = float(self.qlo_.predict(X_next)[0])
             hi = float(self.qhi_.predict(X_next)[0])

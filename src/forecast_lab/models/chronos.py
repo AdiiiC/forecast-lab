@@ -98,7 +98,9 @@ class ChronosModel(BaseModel):
                 self.pipe_, self.kind_ = self._pipeline_cache[cache_key]
                 return
             try:
-                from chronos import ChronosPipeline  # type: ignore
+                # BaseChronosPipeline reads the model config and returns the
+                # matching pipeline (ChronosBoltPipeline or ChronosPipeline).
+                from chronos import BaseChronosPipeline  # type: ignore
                 # low_cpu_mem_usage=False: disables meta-tensor initialisation which
                 # leaves generation_config special-token tensors on meta device,
                 # causing "Tensor.item() cannot be called on meta tensors" at
@@ -109,7 +111,7 @@ class ChronosModel(BaseModel):
                 if self.device != "cpu":
                     load_kwargs["device_map"] = self.device
                 try:
-                    pipe = ChronosPipeline.from_pretrained(
+                    pipe = BaseChronosPipeline.from_pretrained(
                         self.model_id,
                         **load_kwargs,
                     )
@@ -119,7 +121,7 @@ class ChronosModel(BaseModel):
                     if self.device != "cpu":
                         self.device = "cpu"
                         cache_key = (self.model_id, self.device)
-                        pipe = ChronosPipeline.from_pretrained(
+                        pipe = BaseChronosPipeline.from_pretrained(
                             self.model_id,
                             dtype=torch.float32,
                             low_cpu_mem_usage=False,
@@ -156,8 +158,8 @@ class ChronosModel(BaseModel):
 
         # no_grad: skips storing activations for backprop — halves peak VRAM.
         with torch.no_grad():
-            quantiles_tensor = self.pipe_.predict_quantiles(
-                context=ctx,
+            quantiles_tensor, _ = self.pipe_.predict_quantiles(
+                ctx,
                 prediction_length=horizon,
                 quantile_levels=self.q_levels,
             )
