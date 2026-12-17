@@ -34,12 +34,13 @@ def diebold_mariano(y, f1, f2, h: int = 1, loss: str = "mae",
     d = _loss(e1, loss) - _loss(e2, loss)
     n = len(d)
     mean_d = d.mean()
-    # Newey-West long-run variance with bandwidth h-1
+    # Long-run variance with the truncated kernel of bandwidth h-1 (DM 1995)
     gamma0 = np.var(d, ddof=0)
-    var_d = gamma0
-    for k in range(1, h):
-        cov = np.cov(d[k:], d[:-k], ddof=0)[0, 1]
-        var_d += 2 * cov
+    autocov = [np.cov(d[k:], d[:-k], ddof=0)[0, 1] for k in range(1, h)]
+    var_d = gamma0 + 2 * sum(autocov)
+    if var_d <= 0:
+        # The truncated kernel can go negative; Bartlett weights cannot.
+        var_d = gamma0 + 2 * sum((1 - k / h) * c for k, c in enumerate(autocov, start=1))
     var_d = max(var_d, 1e-12)
     dm = mean_d / np.sqrt(var_d / n)
     # Harvey-Leybourne-Newbold correction

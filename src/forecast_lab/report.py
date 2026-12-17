@@ -88,6 +88,9 @@ def aggregate(results: dict[str, list[FoldResult]], season: int,
         df["skill_vs_naive_%"] = (1 - df["MAE"] / df.loc[baseline, "MAE"]) * 100
         base_pred = np.concatenate([f.y_pred for f in results[baseline]])
         y_true    = np.concatenate([f.y_true for f in results[baseline]])
+        # Errors within a fold share one forecast origin, so they are serially
+        # correlated up to lag horizon-1; DM must use that bandwidth.
+        horizon   = len(results[baseline][0].y_true)
         pvals, stars = [], []
         for name in df.index:
             if name == baseline:
@@ -95,7 +98,7 @@ def aggregate(results: dict[str, list[FoldResult]], season: int,
                 stars.append("—")
                 continue
             yp = np.concatenate([f.y_pred for f in results[name]])
-            dm = diebold_mariano(y_true, yp, base_pred, h=1, loss="mae")
+            dm = diebold_mariano(y_true, yp, base_pred, h=horizon, loss="mae")
             pvals.append(dm.p_value)
             stars.append(
                 "***" if dm.p_value < 0.01 else
