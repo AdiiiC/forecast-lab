@@ -1,0 +1,30 @@
+# Public benchmark: ETTh1 (Electricity Transformer Temperature, hourly), target OT.
+# Source: https://github.com/zhouhaoyi/ETDataset (Zhou et al., "Informer", AAAI 2021).
+# Unlike electricity_hourly (a synthetic series), this is real data.
+dataset:
+  name: etth1
+  url: https://raw.githubusercontent.com/zhouhaoyi/ETDataset/main/ETT-small/ETTh1.csv
+  time_col: date
+  target_col: OT
+  freq: h
+  season_length: 24           # daily seasonal-naive: MAE 1.39 vs 3.28 for weekly (168) on these folds
+backtest:
+  horizon: 24                 # forecast 24h ahead
+  n_folds: 26                 # weekly origins covering 2018-01-01 → 2018-06-26
+  stride: 168
+  min_train_size: 4320        # ~6 months rolling window
+  mode: rolling
+intervals:
+  alpha: 0.1                  # 90% PI
+  conformal: true
+  calibration_size: 336
+# PyTorch models (N-BEATS, PatchTST, TiDE, Chronos) are left out: on macOS,
+# PyTorch's bundled OpenMP and LightGBM's Homebrew libomp crash when both run
+# in one process. Run them in a separate config on Linux or CUDA.
+models:
+  - {name: seasonal_naive}
+  - {name: arima,    order: [2,1,2], seasonal_order: [1,1,1,24]}
+  - {name: prophet,  weekly: true, daily: true, yearly: false}
+  - {name: lightgbm, lags: [1,2,3,24,25,48,168,336], n_estimators: 800, learning_rate: 0.05, num_leaves: 64}
+output_dir: runs/etth1
+seed: 7

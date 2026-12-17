@@ -104,12 +104,18 @@ single source of truth for how the artifacts are produced.
 
 | Config | What it exercises |
 |---|---|
+| `configs/etth1.yaml`           | **Real data:** the public ETTh1 benchmark (results below) |
 | `configs/energy.yaml`          | Minimal v1 run — 5 model families |
 | `configs/energy_v2.yaml`       | + DeepAR, TFT, Optuna HPO, CRPS, DM test, MLflow |
 | `configs/energy_cov.yaml`      | + PatchTST/TiDE/Chronos and exogenous covariates |
 | `configs/energy_adaptive.yaml` | Adaptive conformal (ACI, EnbPI) wrappers |
 | `configs/intermittent.yaml`    | Preprocessing + Croston-family + decision artifacts |
 | `configs/retail_hier.yaml`     | Hierarchical reconciliation across region/store/sku |
+
+The `energy*` and `intermittent` configs use `electricity_hourly`, a **synthetic** series
+generated in `data.py`, and `retail_hier` is synthetic too. They exercise the pipeline;
+they are not evidence that a model works on real data. Their artifacts in `runs/` predate
+the calendar-feature and DM-test fixes, so rerun a config before quoting its numbers.
 
 ## The honest verdict
 
@@ -124,6 +130,32 @@ Nothing beats seasonal-naive at p<0.05. That's the honest answer.
 ```
 
 That line is the whole point of the project.
+
+## Results on a public benchmark (ETTh1)
+
+`configs/etth1.yaml` runs the classical and ML models on **ETTh1**, the hourly oil temperature
+(`OT`) series from the Electricity Transformer dataset (Zhou et al., 2021) that PatchTST and
+TiDE were benchmarked on. Each forecast covers 24 hours, from 26 weekly origins between
+2018-01-01 and 2018-06-26 (624 test hours), with a 6-month rolling training window. The baseline
+is the daily seasonal-naive forecast, which beat the weekly one on these folds (MAE 1.39 vs 3.28).
+
+| Model | MAE | MASE | vs seasonal-naive | DM p | 90% PI coverage |
+|---|---|---|---|---|---|
+| ARIMA (2,1,2)(1,1,1)₂₄ | 1.22 | 0.69 | 12.2% better | 0.049 | 95.0% |
+| LightGBM | 1.33 | 0.75 | 4.6% better | 0.49 | 43.8% |
+| Seasonal-naive (24h) | 1.39 | 0.79 | — | — | 95.8% |
+| Prophet | 1.89 | 1.07 | 35.6% worse | 0.08 | 83.7% |
+
+Only ARIMA beats seasonal-naive at p < 0.05, and only just. LightGBM's gain is not significant,
+and its quantile intervals cover 44% of outcomes instead of 90%: they are one-step-ahead
+intervals, so they don't widen over the 24-hour recursive forecast. Prophet is worse than the
+baseline. DM p-values use a bandwidth equal to the horizon, because the 24 errors from one origin
+are correlated.
+
+The PyTorch models aren't in this run: on macOS, PyTorch's bundled OpenMP runtime and
+LightGBM's Homebrew `libomp` crash when both do work in one process. Reproduce with
+`PYTHONPATH=src python -m forecast_lab.cli --config configs/etth1.yaml`; artifacts are in
+`runs/etth1/`.
 
 ---
 
