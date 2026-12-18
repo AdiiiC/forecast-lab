@@ -17,3 +17,31 @@ jobs:
         run: PYTHONPATH=src pytest -q
       - name: Smoke backtest
         run: PYTHONPATH=src python -m forecast_lab.cli --config configs/energy.yaml
+  # LightGBM and PyTorch models in one run, on each OS. On macOS this used to
+  # segfault (two OpenMP runtimes in one process); PyTorch models now get their
+  # own process there.
+  platforms:
+    name: smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Install libomp (LightGBM on macOS)
+        if: runner.os == 'macOS'
+        run: brew install libomp
+      - name: Install CPU-only PyTorch (Linux)
+        if: runner.os == 'Linux'
+        run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Install
+        run: pip install numpy pandas scipy scikit-learn lightgbm pyyaml rich tqdm matplotlib torch "chronos-forecasting>=1.4" pytest
+      - name: Tests
+        run: python -m pytest -q
+      - name: LightGBM + PyTorch smoke run
+        run: python -m forecast_lab.cli --config configs/smoke_mixed.yaml

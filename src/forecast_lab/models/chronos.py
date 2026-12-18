@@ -39,7 +39,7 @@ class ChronosModel(BaseModel):
                  q_levels: tuple = (0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95),
                  device: str | None = None,
                  gpu_memory_fraction: float = 0.5,
-                 cpu_threads: int = 4):
+                 cpu_threads: int | None = None):
         self.model_id = model_id
         self.num_samples = num_samples
         self.q_levels = list(q_levels)
@@ -49,10 +49,10 @@ class ChronosModel(BaseModel):
         # 0.5 leaves headroom for other models and the OS — raise if you have
         # a dedicated GPU, lower if you share it with a display or other apps.
         self.gpu_memory_fraction = float(gpu_memory_fraction)
-        # Number of CPU threads for PyTorch inter/intra-op parallelism.
-        # Capping this prevents Chronos from monopolising all cores while
-        # other parallel folds are running.
-        self.cpu_threads = int(cpu_threads)
+        # Number of CPU threads for PyTorch inter/intra-op parallelism. None keeps
+        # the per-host count set by device.configure_torch; set a number to stop
+        # Chronos monopolising cores while other parallel folds are running.
+        self.cpu_threads = int(cpu_threads) if cpu_threads else None
 
     def __deepcopy__(self, memo):
         """Share the loaded pipeline across fold copies instead of reloading it."""
@@ -80,11 +80,12 @@ class ChronosModel(BaseModel):
         # triggered "Tensor.item() cannot be called on meta tensors" errors.
         # set_num_interop_threads can only be called once before any parallel
         # work starts — ignore the error if threads are already running.
-        torch.set_num_threads(self.cpu_threads)
-        try:
-            torch.set_num_interop_threads(max(1, self.cpu_threads // 2))
-        except RuntimeError:
-            pass
+        if self.cpu_threads:
+            torch.set_num_threads(self.cpu_threads)
+            try:
+                torch.set_num_interop_threads(max(1, self.cpu_threads // 2))
+            except RuntimeError:
+                pass
 
         # Cap GPU VRAM usage for this process so we don't crowd out the OS /
         # display / other models running in the same session.

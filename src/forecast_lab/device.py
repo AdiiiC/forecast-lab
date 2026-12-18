@@ -8,10 +8,20 @@ at runtime instead of hard-coding them.
 
 Resolution order for the compute device is CUDA, then Apple MPS, then CPU. Set
 the ``FORECAST_LAB_DEVICE`` environment variable to force a specific device.
+
+Per-host settings chosen here:
+
+* macOS: MPS GPU with CPU fallback for unsupported ops; PyTorch CPU threads =
+  performance cores; PyTorch models run in a separate process (see
+  :func:`isolate_torch_models`).
+* Windows and Linux: CUDA when an NVIDIA GPU is present (cuDNN autotuning and
+  TF32 matmuls), else CPU; PyTorch CPU threads = physical cores.
 """
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from dataclasses import dataclass
 
 
@@ -37,6 +47,78 @@ def pick_device(prefer: str | None = None) -> str:
     return "cpu"
 
 
+def host_os() -> str:
+    """Return ``"macos"``, ``"windows"`` or ``"linux"``."""
+    if sys.platform == "darwin":
+        return "macos"
+    if sys.platform.startswith("win"):
+        return "windows"
+    return "linux"
+
+
+def _sysctl_int(key: str) -> int | None:
+    try:
+        out = subprocess.run(["sysctl", "-n", key], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    try:
+        return int(out.stdout.strip()) if out.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def torch_cpu_threads(os_name: str | None = None) -> int:
+    """CPU threads for PyTorch: performance cores on Apple Silicon, else physical cores.
+
+    PyTorch splits parallel loops evenly across its threads, so a hyper-thread or
+    an Apple efficiency core holds every chunk back to its slower pace.
+    """
+    if (os_name or host_os()) == "macos":
+        cores = _sysctl_int("hw.perflevel0.physicalcpu") or _sysctl_int("hw.physicalcpu")
+        if cores:
+            return cores
+    try:
+        import psutil
+
+        cores = psutil.cpu_count(logical=False)
+        if cores:
+            return cores
+    except Exception:
+        pass
+    return os.cpu_count() or 1
+
+
+def isolate_torch_models(os_name: str | None = None) -> bool:
+    """Whether PyTorch models should run in their own process.
+
+    On macOS, PyTorch bundles its own ``libomp`` while LightGBM links Homebrew's.
+    With both loaded in one process, PyTorch's first parallel op can segfault
+    (reproduced on GitHub's macOS runners; the same probe passed on Windows).
+    A fresh process for each PyTorch model loads only PyTorch's runtime.
+    Set ``FORECAST_LAB_ISOLATE=1`` or ``0`` to force the choice.
+    """
+    override = os.environ.get("FORECAST_LAB_ISOLATE")
+    if override is not None:
+        return override.strip().lower() not in {"0", "false", "no", "off", ""}
+    return (os_name or host_os()) == "macos"
+
+
+def configure_torch(device: str, threads: int) -> None:
+    """Apply per-host PyTorch settings in the process that runs the models."""
+    if device == "mps":
+        # Let ops that MPS doesn't implement fall back to CPU instead of raising.
+        os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+    try:
+        import torch
+    except ImportError:
+        return
+
+    torch.set_num_threads(max(1, threads))
+    if device == "cuda":
+        torch.backends.cudnn.benchmark = True        # autotune conv kernels per shape
+        torch.set_float32_matmul_precision("high")   # TF32 matmuls on Ampere and newer
+
+
 @dataclass
 class SystemProfile:
     device: str
@@ -44,6 +126,9 @@ class SystemProfile:
     total_ram_gb: float
     gpu_name: str
     gpu_memory_gb: float
+    os_name: str = "linux"
+    torch_threads: int = 1
+    isolate_torch: bool = False
 
     @property
     def is_cuda(self) -> bool:
@@ -111,12 +196,16 @@ def system_profile() -> SystemProfile:
             gpu_memory_gb = _total_ram_gb()
     except Exception:
         pass
+    os_name = host_os()
     return SystemProfile(
         device=device,
         cpu_count=cpu_count,
         total_ram_gb=_total_ram_gb(),
         gpu_name=gpu_name,
         gpu_memory_gb=gpu_memory_gb,
+        os_name=os_name,
+        torch_threads=torch_cpu_threads(os_name),
+        isolate_torch=isolate_torch_models(os_name),
     )
 
 

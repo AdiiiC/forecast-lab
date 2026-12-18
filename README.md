@@ -82,6 +82,35 @@ PYTHONPATH=src python -m forecast_lab.cli \
 mlflow ui --backend-store-uri file:./mlruns          # browse runs
 ```
 
+## Runs on any machine
+
+At startup the CLI detects the host and prints what it chose, for example on an
+Apple-Silicon Mac:
+
+```
+host device=mps  cpu=12  ram=17.2GB  gpu=Apple MPS 17.2GB
+runtime os=macos  torch_threads=8  torch_models=separate process
+```
+
+| Host | PyTorch device | PyTorch CPU threads | PyTorch models run |
+|---|---|---|---|
+| macOS (Apple Silicon) | MPS GPU, with CPU fallback for unsupported ops | performance cores | in a separate process |
+| Windows | CUDA if an NVIDIA GPU is present, else CPU | physical cores | in the main process |
+| Linux | CUDA if available, else CPU | physical cores | in the main process |
+
+On CUDA, cuDNN autotuning and TF32 matmuls are switched on. Folds that run in
+parallel share the thread budget, and the fold-worker count is capped by the CPU
+count. Override the choices with `FORECAST_LAB_DEVICE=cpu|mps|cuda` and
+`FORECAST_LAB_ISOLATE=1|0`.
+
+**Why a separate process on macOS:** PyTorch ships its own OpenMP runtime
+(`libomp`) while LightGBM links Homebrew's. With both loaded in one process,
+PyTorch's first parallel operation can segfault. This was reproduced on GitHub's
+macOS runners, and the same test passed on Windows. Each PyTorch model therefore
+runs in a fresh process that loads only PyTorch, and a model that still crashes is
+reported and left out instead of ending the run. CI runs a LightGBM + PyTorch
+smoke config (`configs/smoke_mixed.yaml`) on Linux, macOS and Windows.
+
 ## Dashboard (React + FastAPI)
 
 The dashboard is a React (Vite + TypeScript) single-page app backed by a
