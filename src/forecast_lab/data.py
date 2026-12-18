@@ -45,20 +45,26 @@ def _synthetic_hourly(n_days: int = 730, seed: int = 0):
 
 
 def load_series(cfg: dict):
-    """Returns (y: Series, cov: Covariates)."""
+    """Returns (y: Series, cov: Covariates).
+
+    ``electricity_hourly`` is the synthetic series above. Any other dataset needs
+    a CSV ``url`` (``time_col`` / ``target_col`` default to the first two columns).
+    Load errors are raised: silently substituting synthetic data would make a
+    "real data" benchmark report synthetic results.
+    """
     name = cfg["name"]
     if name == "electricity_hourly":
         return _synthetic_hourly(seed=0)
-    try:
-        url = cfg.get("url")
-        if url:
-            with urlopen(url, timeout=10) as r:
-                df = pd.read_csv(io.BytesIO(r.read()))
-            df.columns = ["ds", "y"]
-            df["ds"] = pd.to_datetime(df["ds"])
-            y = (df.set_index("ds")["y"]
-                   .asfreq(cfg.get("freq", "D")).interpolate())
-            return y, Covariates()
-    except Exception:
-        pass
-    return _synthetic_hourly()
+    url = cfg.get("url")
+    if not url:
+        raise ValueError(
+            f"dataset {name!r} has no `url`; use name: electricity_hourly for the "
+            "synthetic series")
+    with urlopen(url, timeout=cfg.get("timeout", 30)) as r:
+        df = pd.read_csv(io.BytesIO(r.read()))
+    time_col = cfg.get("time_col", df.columns[0])
+    target_col = cfg.get("target_col", df.columns[1])
+    y = pd.Series(df[target_col].to_numpy(dtype=float),
+                  index=pd.to_datetime(df[time_col]), name=target_col)
+    y = y.sort_index().asfreq(cfg.get("freq", "D")).interpolate()
+    return y, Covariates()

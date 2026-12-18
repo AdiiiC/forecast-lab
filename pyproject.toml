@@ -26,6 +26,11 @@ dependencies = {file = ["requirements.txt"]}
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.ruff.lint]
+# Pin the rule set the code is written against: newer ruff releases enable more
+# rules by default, which breaks the unpinned `ruff check` step in CI.
+select = ["E4", "E7", "E9", "F"]
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"

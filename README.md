@@ -82,6 +82,39 @@ PYTHONPATH=src python -m forecast_lab.cli \
 mlflow ui --backend-store-uri file:./mlruns          # browse runs
 ```
 
+## Runs on any machine
+
+At startup the CLI detects the host and prints what it chose, for example on an
+Apple-Silicon Mac:
+
+```
+host device=mps  cpu=12  ram=17.2GB  gpu=Apple MPS 17.2GB
+runtime os=macos  torch_threads=8  torch_models=separate process
+```
+
+| Host | PyTorch device | PyTorch CPU threads | PyTorch models run |
+|---|---|---|---|
+| macOS (Apple Silicon) | MPS GPU, with CPU fallback for unsupported ops | performance cores | in a separate process |
+| Windows | CUDA if an NVIDIA GPU is present, else CPU | physical cores | in the main process |
+| Linux | CUDA if available, else CPU | physical cores | in the main process |
+
+On CUDA, cuDNN autotuning and TF32 matmuls are switched on. Folds that run in
+parallel share the thread budget, and the fold-worker count is capped by the CPU
+count. Override the choices with `FORECAST_LAB_DEVICE=cpu|mps|cuda` and
+`FORECAST_LAB_ISOLATE=1|0`.
+
+**Why a separate process on macOS:** PyTorch ships its own OpenMP runtime
+(`libomp`), while LightGBM links Homebrew's and scikit-learn bundles a third. On
+GitHub's macOS runners, loading LightGBM and then running PyTorch in one process
+segfaulted in 3 of 3 tries, and training LightGBM before PyTorch hung. Even a
+process that only imported PyTorch crashed when LightGBM trained in it. The same
+probe passed on Windows. So on macOS each PyTorch model runs in a fresh process
+that loads only PyTorch, and the main process, which runs LightGBM, never imports
+PyTorch: it detects the GPU from a short-lived child process. A model that still
+crashes is reported and left out instead of ending the run. CI runs a
+LightGBM + PyTorch smoke config (`configs/smoke_mixed.yaml`) on Linux, macOS and
+Windows.
+
 ## Dashboard (React + FastAPI)
 
 The dashboard is a React (Vite + TypeScript) single-page app backed by a
@@ -104,12 +137,18 @@ single source of truth for how the artifacts are produced.
 
 | Config | What it exercises |
 |---|---|
+| `configs/etth1.yaml`           | **Real data:** the public ETTh1 benchmark (results below) |
 | `configs/energy.yaml`          | Minimal v1 run — 5 model families |
 | `configs/energy_v2.yaml`       | + DeepAR, TFT, Optuna HPO, CRPS, DM test, MLflow |
 | `configs/energy_cov.yaml`      | + PatchTST/TiDE/Chronos and exogenous covariates |
 | `configs/energy_adaptive.yaml` | Adaptive conformal (ACI, EnbPI) wrappers |
 | `configs/intermittent.yaml`    | Preprocessing + Croston-family + decision artifacts |
 | `configs/retail_hier.yaml`     | Hierarchical reconciliation across region/store/sku |
+
+The `energy*` and `intermittent` configs use `electricity_hourly`, a **synthetic** series
+generated in `data.py`, and `retail_hier` is synthetic too. They exercise the pipeline;
+they are not evidence that a model works on real data. Their artifacts in `runs/` predate
+the calendar-feature and DM-test fixes, so rerun a config before quoting its numbers.
 
 ## The honest verdict
 
@@ -124,6 +163,38 @@ Nothing beats seasonal-naive at p<0.05. That's the honest answer.
 ```
 
 That line is the whole point of the project.
+
+## Results on a public benchmark (ETTh1)
+
+`configs/etth1.yaml` runs eight models on **ETTh1**, the hourly oil temperature (`OT`)
+series from the Electricity Transformer dataset (Zhou et al., 2021) that PatchTST and TiDE were
+benchmarked on. Each forecast covers 24 hours, from 26 weekly origins between 2018-01-01 and
+2018-06-26 (624 test hours), with a 6-month rolling training window. The baseline is the daily
+seasonal-naive forecast, which beat the weekly one on these folds (MAE 1.39 vs 3.28). No model
+is tuned.
+
+| Model | MAE | MASE | vs seasonal-naive | DM p | 90% PI coverage |
+|---|---|---|---|---|---|
+| Chronos-Bolt small (zero-shot) | 1.14 | 0.65 | 17.9% better | 0.006 | 80.8% |
+| ARIMA (2,1,2)(1,1,1)₂₄ | 1.22 | 0.69 | 12.2% better | 0.049 | 95.0% |
+| LightGBM | 1.33 | 0.75 | 4.6% better | 0.49 | 43.8% |
+| Seasonal-naive (24h) | 1.39 | 0.79 | — | — | 95.8% |
+| N-BEATS | 1.60 | 0.91 | 15.1% worse | 0.06 | 23.9% |
+| TiDE (split-conformal intervals) | 1.68 | 0.95 | 20.3% worse | 0.16 | 76.0% |
+| Prophet | 1.89 | 1.07 | 35.6% worse | 0.08 | 83.7% |
+| PatchTST | 2.15 | 1.21 | 54.0% worse | 0.005 | 55.0% |
+
+Two models beat seasonal-naive at p < 0.05: zero-shot Chronos-Bolt, which never trains on this
+series, and ARIMA, only just. LightGBM's gain is not significant. The trained deep models all lose
+to the baseline, PatchTST significantly. Each fold trains them on six months of one series with
+untuned defaults, far less data than they were designed for. Interval calibration is as telling as
+accuracy: LightGBM's and N-BEATS's 90% intervals cover 44% and 24% of outcomes. LightGBM's are
+one-step-ahead quantiles that don't widen over the 24-hour recursive forecast. DM p-values use a
+bandwidth equal to the horizon, because the 24 errors from one origin are correlated.
+
+The PyTorch models ran on an Apple-Silicon GPU (MPS); on CPU or CUDA their numbers can differ
+slightly. Reproduce with `PYTHONPATH=src python -m forecast_lab.cli --config configs/etth1.yaml`
+(about 40 minutes on an Apple M-series Mac); artifacts are in `runs/etth1/`.
 
 ---
 

@@ -1,0 +1,27 @@
+# Cross-platform smoke test: LightGBM and PyTorch models in one run.
+# On macOS this crashed before PyTorch models got their own process; CI runs it
+# on Linux, macOS and Windows. Tiny settings: it checks that everything runs,
+# not how well.
+dataset:
+  name: electricity_hourly
+  target: load_mw
+  freq: h
+  season_length: 24
+backtest:
+  horizon: 24
+  n_folds: 2
+  stride: 168
+  min_train_size: 2000
+  mode: rolling
+intervals:
+  alpha: 0.1
+  conformal: true
+  calibration_size: 168
+models:
+  - {name: seasonal_naive}
+  - {name: lightgbm, lags: [1, 24, 168], n_estimators: 50, learning_rate: 0.1, num_leaves: 16}
+  - {name: nbeats, input_size: 168, hidden: 64, stacks: 2, blocks: 1, epochs: 1, batch_size: 128, dropout: 0.1}
+  - {name: patchtst, context: 168, patch_len: 16, stride: 8, d_model: 32, heads: 2, layers: 1, epochs: 1, batch_size: 64}
+  - {name: chronos, model_id: amazon/chronos-bolt-tiny}
+output_dir: runs/smoke_mixed
+seed: 7

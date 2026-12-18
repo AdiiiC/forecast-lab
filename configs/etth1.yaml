@@ -1,0 +1,33 @@
+# Public benchmark: ETTh1 (Electricity Transformer Temperature, hourly), target OT.
+# Source: https://github.com/zhouhaoyi/ETDataset (Zhou et al., "Informer", AAAI 2021).
+# Unlike electricity_hourly (a synthetic series), this is real data.
+dataset:
+  name: etth1
+  url: https://raw.githubusercontent.com/zhouhaoyi/ETDataset/main/ETT-small/ETTh1.csv
+  time_col: date
+  target_col: OT
+  freq: h
+  season_length: 24           # daily seasonal-naive: MAE 1.39 vs 3.28 for weekly (168) on these folds
+backtest:
+  horizon: 24                 # forecast 24h ahead
+  n_folds: 26                 # weekly origins covering 2018-01-01 → 2018-06-26
+  stride: 168
+  min_train_size: 4320        # ~6 months rolling window
+  mode: rolling
+intervals:
+  alpha: 0.1                  # 90% PI
+  conformal: true
+  calibration_size: 336
+# No model is tuned: every model uses fixed, reasonable settings. On macOS the
+# PyTorch models run in their own process (see device.isolate_torch_models).
+models:
+  - {name: seasonal_naive}
+  - {name: arima,    order: [2,1,2], seasonal_order: [1,1,1,24]}
+  - {name: prophet,  weekly: true, daily: true, yearly: false}
+  - {name: lightgbm, lags: [1,2,3,24,25,48,168,336], n_estimators: 800, learning_rate: 0.05, num_leaves: 64}
+  - {name: nbeats,   input_size: 168, hidden: 256, stacks: 3, blocks: 3, epochs: 30, batch_size: 256, dropout: 0.1}
+  - {name: patchtst, context: 336, patch_len: 16, stride: 8, d_model: 64, heads: 4, layers: 2, epochs: 30, batch_size: 64}
+  - {name: tide,     context: 336, hidden: 128, layers: 2, epochs: 40, batch_size: 64}
+  - {name: chronos,  model_id: amazon/chronos-bolt-small}   # zero-shot, no training
+output_dir: runs/etth1
+seed: 7

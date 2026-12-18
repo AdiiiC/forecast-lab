@@ -25,12 +25,16 @@ def calendar_known_future(idx: pd.DatetimeIndex, country: str | None = None) -> 
     """All deterministic-in-time features — known at forecast time by definition."""
     df = pd.DataFrame(index=idx)
     df["hour"]       = idx.hour
-    df["dow"]        = idx.dayofweek
+    df["dow"]        = idx.day_of_week
     df["month"]      = idx.month
     df["weekofyear"] = idx.isocalendar().week.astype(int).values
-    df["is_weekend"] = (idx.dayofweek >= 5).astype(int)
+    df["is_weekend"] = (idx.day_of_week >= 5).astype(int)
+    # Phase must come from the timestamp itself, not its position in `idx`:
+    # recursive forecasters call this with a one-row index per step, so a
+    # positional clock would give every forecast step the phase of row 0.
+    t = np.asarray((idx - pd.Timestamp("1970-01-01", tz=idx.tz)) / pd.Timedelta(hours=1),
+                   dtype=float)
     for period, K in [(24, 3), (168, 3), (24 * 365, 2)]:
-        t = np.arange(len(idx))
         for k in range(1, K + 1):
             df[f"sin_{period}_{k}"] = np.sin(2 * np.pi * k * t / period)
             df[f"cos_{period}_{k}"] = np.cos(2 * np.pi * k * t / period)

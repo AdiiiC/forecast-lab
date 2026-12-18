@@ -1,32 +1,17 @@
 from __future__ import annotations
 import argparse
 import json
-import pickle
-import random
 from pathlib import Path
-import numpy as np
 import yaml
 from rich.console import Console
 
 from .data import load_series
-from .models import build
-from .conformal import ConformalWrapper
-from .backtest import backtest
+from .models import requires_torch
 from .report import aggregate, print_table, plot_folds
+from .runner import (ModelProcessError, run_model, run_model_isolated, safe_streams,
+                     seed_torch, set_seed)
 from .tracking import run as tracking_run, repro_hash
-from .tuning import tune
 from .calibration import plot_diagnostics
-
-
-def set_seed(s: int):
-    random.seed(s)
-    np.random.seed(s)
-    try:
-        import torch
-        torch.manual_seed(s)
-        torch.cuda.manual_seed_all(s)
-    except Exception:
-        pass
 
 
 def main():
@@ -41,11 +26,12 @@ def main():
     ap.add_argument("--only", nargs="+", metavar="MODEL",
                     help="Run only these model names (others load from cache if available).")
     args = ap.parse_args()
+    safe_streams()
 
     cfg = yaml.safe_load(Path(args.config).read_text())
     set_seed(cfg.get("seed", 0))
 
-    from .device import adapt_config
+    from .device import adapt_config, configure_torch
     profile = adapt_config(cfg)
 
     console = Console()
@@ -54,6 +40,10 @@ def main():
     console.print(
         f"[cyan]host[/] device={profile.device}  cpu={profile.cpu_count}  "
         f"ram={profile.total_ram_gb:g}GB  gpu={_gpu}"
+    )
+    console.print(
+        f"[cyan]runtime[/] os={profile.os_name}  torch_threads={profile.torch_threads}  "
+        f"torch_models={'separate process' if profile.isolate_torch else 'same process'}"
     )
 
     # ─── Data ──────────────────────────────────────────────────────────────
@@ -93,63 +83,34 @@ def main():
                       cfg=cfg, enabled=args.track) as mlrun:
 
         # ─── Model loop ────────────────────────────────────────────────────
+        torch_configured = False
         for spec in cfg["models"]:
             search = spec.pop("search", None) if isinstance(spec, dict) else None
+            job = dict(spec=spec, y=y, cov=cov, season=season, bt=bt, iv=iv, par=par,
+                       search=search, tune=args.tune, seed=cfg.get("seed", 0),
+                       cache_dir=cache_dir, no_cache=args.no_cache, only=args.only)
+            uses_torch = requires_torch(spec)
+            # Folds that run in parallel threads share the PyTorch thread budget.
+            workers = (par.get("n_workers") or 1) if par.get("enabled") else 1
+            threads = max(1, profile.torch_threads // workers)
 
-            # Optional Optuna HPO over walk-forward
-            if args.tune and search:
-                console.print(f"[yellow]HPO[/] {spec['name']} "
-                              f"({search.get('n_trials', 25)} trials)")
-                spec = tune(spec, y, season, bt, iv["alpha"], search["space"],
-                            n_trials=search.get("n_trials", 25),
-                            seed=cfg.get("seed", 0), mlflow_run=mlrun)
-
-            model = build(spec, season_length=season)
-
-            # Auto-wrap point-only models with split conformal if requested
-            if iv.get("conformal") and not model.produces_intervals:
-                model = ConformalWrapper(model,
-                                         calibration_size=iv["calibration_size"],
-                                         horizon=bt["horizon"])
-
-            cache_file = cache_dir / f"{model.name}.pkl"
-            only_filter = args.only
-            skip_run = (
-                not args.no_cache
-                and (only_filter is None or model.name not in only_filter)
-                and cache_file.exists()
-            )
-            if skip_run:
-                with open(cache_file, "rb") as fh:
-                    results[model.name] = pickle.load(fh)
-                console.print(f"[bold green]→[/] [cyan]{model.name}[/] [dim](loaded from cache)[/]")
-                continue
-
-            console.print(f"[bold green]→[/] running [cyan]{model.name}[/]")
-
-            # Parallel walk-forward if enabled (Milestone 6), else serial
-            if par.get("enabled", False):
-                from .parallel import parallel_backtest
-                results[model.name] = parallel_backtest(
-                    model, y, cov=cov,
-                    horizon=bt["horizon"], n_folds=bt["n_folds"],
-                    min_train_size=bt["min_train_size"], stride=bt["stride"],
-                    mode=bt["mode"], alpha=iv["alpha"],
-                    backend=par.get("backend", "process"),
-                    n_workers=par.get("n_workers"),
-                    desc=model.name,
-                )
+            if uses_torch and profile.isolate_torch:
+                try:
+                    name, fold_results, spec_used = run_model_isolated(
+                        job, device=profile.device, threads=threads)
+                except ModelProcessError as err:
+                    console.print(f"[bold red]✗ {err.name} crashed (exit code "
+                                  f"{err.exitcode}); left out of this run[/]")
+                    continue
+                if args.tune and search:
+                    mlrun.log_dict(spec_used, f"hpo_best_{name}.json")
             else:
-                results[model.name] = backtest(
-                    model, y, cov=cov,
-                    horizon=bt["horizon"], n_folds=bt["n_folds"],
-                    min_train_size=bt["min_train_size"], stride=bt["stride"],
-                    mode=bt["mode"], alpha=iv["alpha"], desc=model.name,
-                )
-
-            # Checkpoint this model's folds so a re-run can skip it
-            with open(cache_file, "wb") as fh:
-                pickle.dump(results[model.name], fh)
+                if uses_torch and not torch_configured:
+                    configure_torch(profile.device, threads)
+                    seed_torch(cfg.get("seed", 0))
+                    torch_configured = True
+                name, fold_results, _ = run_model(**job, mlflow_run=mlrun, console=console)
+            results[name] = fold_results
 
         # ─── Aggregate + report ────────────────────────────────────────────
         df = aggregate(results, season=season, alpha=iv["alpha"])
