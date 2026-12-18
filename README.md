@@ -166,29 +166,35 @@ That line is the whole point of the project.
 
 ## Results on a public benchmark (ETTh1)
 
-`configs/etth1.yaml` runs the classical and ML models on **ETTh1**, the hourly oil temperature
-(`OT`) series from the Electricity Transformer dataset (Zhou et al., 2021) that PatchTST and
-TiDE were benchmarked on. Each forecast covers 24 hours, from 26 weekly origins between
-2018-01-01 and 2018-06-26 (624 test hours), with a 6-month rolling training window. The baseline
-is the daily seasonal-naive forecast, which beat the weekly one on these folds (MAE 1.39 vs 3.28).
+`configs/etth1.yaml` runs eight models on **ETTh1**, the hourly oil temperature (`OT`)
+series from the Electricity Transformer dataset (Zhou et al., 2021) that PatchTST and TiDE were
+benchmarked on. Each forecast covers 24 hours, from 26 weekly origins between 2018-01-01 and
+2018-06-26 (624 test hours), with a 6-month rolling training window. The baseline is the daily
+seasonal-naive forecast, which beat the weekly one on these folds (MAE 1.39 vs 3.28). No model
+is tuned.
 
 | Model | MAE | MASE | vs seasonal-naive | DM p | 90% PI coverage |
 |---|---|---|---|---|---|
+| Chronos-Bolt small (zero-shot) | 1.14 | 0.65 | 17.9% better | 0.006 | 80.8% |
 | ARIMA (2,1,2)(1,1,1)₂₄ | 1.22 | 0.69 | 12.2% better | 0.049 | 95.0% |
 | LightGBM | 1.33 | 0.75 | 4.6% better | 0.49 | 43.8% |
 | Seasonal-naive (24h) | 1.39 | 0.79 | — | — | 95.8% |
+| N-BEATS | 1.60 | 0.91 | 15.1% worse | 0.06 | 23.9% |
+| TiDE (split-conformal intervals) | 1.68 | 0.95 | 20.3% worse | 0.16 | 76.0% |
 | Prophet | 1.89 | 1.07 | 35.6% worse | 0.08 | 83.7% |
+| PatchTST | 2.15 | 1.21 | 54.0% worse | 0.005 | 55.0% |
 
-Only ARIMA beats seasonal-naive at p < 0.05, and only just. LightGBM's gain is not significant,
-and its quantile intervals cover 44% of outcomes instead of 90%: they are one-step-ahead
-intervals, so they don't widen over the 24-hour recursive forecast. Prophet is worse than the
-baseline. DM p-values use a bandwidth equal to the horizon, because the 24 errors from one origin
-are correlated.
+Two models beat seasonal-naive at p < 0.05: zero-shot Chronos-Bolt, which never trains on this
+series, and ARIMA, only just. LightGBM's gain is not significant. The trained deep models all lose
+to the baseline, PatchTST significantly. Each fold trains them on six months of one series with
+untuned defaults, far less data than they were designed for. Interval calibration is as telling as
+accuracy: LightGBM's and N-BEATS's 90% intervals cover 44% and 24% of outcomes. LightGBM's are
+one-step-ahead quantiles that don't widen over the 24-hour recursive forecast. DM p-values use a
+bandwidth equal to the horizon, because the 24 errors from one origin are correlated.
 
-The PyTorch models aren't in this run: on macOS, PyTorch's bundled OpenMP runtime and
-LightGBM's Homebrew `libomp` crash when both do work in one process. Reproduce with
-`PYTHONPATH=src python -m forecast_lab.cli --config configs/etth1.yaml`; artifacts are in
-`runs/etth1/`.
+The PyTorch models ran on an Apple-Silicon GPU (MPS); on CPU or CUDA their numbers can differ
+slightly. Reproduce with `PYTHONPATH=src python -m forecast_lab.cli --config configs/etth1.yaml`
+(about 40 minutes on an Apple M-series Mac); artifacts are in `runs/etth1/`.
 
 ---
 
