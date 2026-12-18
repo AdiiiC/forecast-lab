@@ -104,12 +104,16 @@ count. Override the choices with `FORECAST_LAB_DEVICE=cpu|mps|cuda` and
 `FORECAST_LAB_ISOLATE=1|0`.
 
 **Why a separate process on macOS:** PyTorch ships its own OpenMP runtime
-(`libomp`) while LightGBM links Homebrew's. With both loaded in one process,
-PyTorch's first parallel operation can segfault. This was reproduced on GitHub's
-macOS runners, and the same test passed on Windows. Each PyTorch model therefore
-runs in a fresh process that loads only PyTorch, and a model that still crashes is
-reported and left out instead of ending the run. CI runs a LightGBM + PyTorch
-smoke config (`configs/smoke_mixed.yaml`) on Linux, macOS and Windows.
+(`libomp`), while LightGBM links Homebrew's and scikit-learn bundles a third. On
+GitHub's macOS runners, loading LightGBM and then running PyTorch in one process
+segfaulted in 3 of 3 tries, and training LightGBM before PyTorch hung. Even a
+process that only imported PyTorch crashed when LightGBM trained in it. The same
+probe passed on Windows. So on macOS each PyTorch model runs in a fresh process
+that loads only PyTorch, and the main process, which runs LightGBM, never imports
+PyTorch: it detects the GPU from a short-lived child process. A model that still
+crashes is reported and left out instead of ending the run. CI runs a
+LightGBM + PyTorch smoke config (`configs/smoke_mixed.yaml`) on Linux, macOS and
+Windows.
 
 ## Dashboard (React + FastAPI)
 

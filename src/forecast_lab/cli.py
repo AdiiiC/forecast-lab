@@ -8,7 +8,8 @@ from rich.console import Console
 from .data import load_series
 from .models import requires_torch
 from .report import aggregate, print_table, plot_folds
-from .runner import ModelProcessError, run_model, run_model_isolated, set_seed
+from .runner import (ModelProcessError, run_model, run_model_isolated, safe_streams,
+                     seed_torch, set_seed)
 from .tracking import run as tracking_run, repro_hash
 from .calibration import plot_diagnostics
 
@@ -25,6 +26,7 @@ def main():
     ap.add_argument("--only", nargs="+", metavar="MODEL",
                     help="Run only these model names (others load from cache if available).")
     args = ap.parse_args()
+    safe_streams()
 
     cfg = yaml.safe_load(Path(args.config).read_text())
     set_seed(cfg.get("seed", 0))
@@ -105,6 +107,7 @@ def main():
             else:
                 if uses_torch and not torch_configured:
                     configure_torch(profile.device, threads)
+                    seed_torch(cfg.get("seed", 0))
                     torch_configured = True
                 name, fold_results, _ = run_model(**job, mlflow_run=mlrun, console=console)
             results[name] = fold_results

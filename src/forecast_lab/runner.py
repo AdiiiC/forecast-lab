@@ -10,6 +10,7 @@ from __future__ import annotations
 import multiprocessing as mp
 import pickle
 import random
+import sys
 import tempfile
 from pathlib import Path
 
@@ -29,12 +30,28 @@ class ModelProcessError(RuntimeError):
 def set_seed(s: int):
     random.seed(s)
     np.random.seed(s)
-    try:
-        import torch
+    seed_torch(s)
+
+
+def seed_torch(s: int) -> None:
+    # Seed PyTorch only if this process already uses it: importing it here would
+    # put its OpenMP runtime next to LightGBM's (see device.isolate_torch_models).
+    torch = sys.modules.get("torch")
+    if torch is not None:
         torch.manual_seed(s)
         torch.cuda.manual_seed_all(s)
-    except Exception:
-        pass
+
+
+def safe_streams() -> None:
+    """Print characters the console can't encode as '?' instead of crashing.
+
+    Windows consoles and pipes often use cp1252, which has no '→' or '✗'.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
 
 
 def run_model(spec: dict, y, cov, *, season: int, bt: dict, iv: dict, par: dict,
@@ -88,6 +105,7 @@ def run_model(spec: dict, y, cov, *, season: int, bt: dict, iv: dict, par: dict,
 def _isolated_entry(job: dict, device: str, threads: int, out_path: str) -> None:
     from .device import configure_torch
 
+    safe_streams()
     configure_torch(device, threads)
     set_seed(job.get("seed", 0))
     result = run_model(**job)

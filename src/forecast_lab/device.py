@@ -25,15 +25,18 @@ import sys
 from dataclasses import dataclass
 
 
-def pick_device(prefer: str | None = None) -> str:
+def pick_device(prefer: str | None = None, in_subprocess: bool = False) -> str:
     """Return the best available torch device string.
 
     Order: explicit ``prefer`` / ``FORECAST_LAB_DEVICE`` env, then ``cuda``,
-    then Apple ``mps``, then ``cpu``.
+    then Apple ``mps``, then ``cpu``. With ``in_subprocess``, PyTorch is
+    imported in a short-lived child process instead of this one.
     """
     override = prefer or os.environ.get("FORECAST_LAB_DEVICE")
     if override:
         return override
+    if in_subprocess:
+        return _probe_torch_in_subprocess()["device"]
     try:
         import torch
 
@@ -45,6 +48,31 @@ def pick_device(prefer: str | None = None) -> str:
     except Exception:
         pass
     return "cpu"
+
+
+_TORCH_PROBE = """
+import json, torch
+d = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+name, mem = "", 0.0
+if d == "cuda":
+    p = torch.cuda.get_device_properties(0)
+    name, mem = p.name, round(p.total_memory / 1e9, 1)
+print(json.dumps({"device": d, "gpu_name": name, "gpu_memory_gb": mem}))
+"""
+
+
+def _probe_torch_in_subprocess() -> dict:
+    """Detect the PyTorch device without loading PyTorch into this process."""
+    import json
+
+    fallback = {"device": "cpu", "gpu_name": "", "gpu_memory_gb": 0.0}
+    try:
+        out = subprocess.run([sys.executable, "-c", _TORCH_PROBE],
+                             capture_output=True, text=True, timeout=300)
+        lines = out.stdout.strip().splitlines()
+        return json.loads(lines[-1]) if out.returncode == 0 and lines else fallback
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return fallback
 
 
 def host_os() -> str:
@@ -177,26 +205,38 @@ def _total_ram_gb() -> float:
 
 
 def system_profile() -> SystemProfile:
-    """Detect the host's compute device, CPU count, RAM, and GPU details."""
-    device = pick_device()
+    """Detect the host's compute device, CPU count, RAM, and GPU details.
+
+    When PyTorch models are isolated, PyTorch is probed in a child process so
+    this one (which may run LightGBM) never loads PyTorch's OpenMP runtime.
+    """
+    os_name = host_os()
+    isolate = isolate_torch_models(os_name)
     cpu_count = os.cpu_count() or 4
     gpu_name = ""
     gpu_memory_gb = 0.0
-    try:
-        import torch
+    if isolate:
+        override = os.environ.get("FORECAST_LAB_DEVICE")
+        probe = {"device": override} if override else _probe_torch_in_subprocess()
+        device = probe["device"]
+        gpu_name = probe.get("gpu_name", "")
+        gpu_memory_gb = probe.get("gpu_memory_gb", 0.0)
+    else:
+        device = pick_device()
+        try:
+            import torch
 
-        if device == "cuda":
-            gpu_name = torch.cuda.get_device_name(0)
-            gpu_memory_gb = round(
-                torch.cuda.get_device_properties(0).total_memory / 1e9, 1
-            )
-        elif device == "mps":
-            gpu_name = "Apple MPS"
-            # Apple silicon shares unified memory with the CPU.
-            gpu_memory_gb = _total_ram_gb()
-    except Exception:
-        pass
-    os_name = host_os()
+            if device == "cuda":
+                gpu_name = torch.cuda.get_device_name(0)
+                gpu_memory_gb = round(
+                    torch.cuda.get_device_properties(0).total_memory / 1e9, 1
+                )
+        except Exception:
+            pass
+    if device == "mps":
+        gpu_name = "Apple MPS"
+        # Apple silicon shares unified memory with the CPU.
+        gpu_memory_gb = _total_ram_gb()
     return SystemProfile(
         device=device,
         cpu_count=cpu_count,
@@ -205,7 +245,7 @@ def system_profile() -> SystemProfile:
         gpu_memory_gb=gpu_memory_gb,
         os_name=os_name,
         torch_threads=torch_cpu_threads(os_name),
-        isolate_torch=isolate_torch_models(os_name),
+        isolate_torch=isolate,
     )
 
 

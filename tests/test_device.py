@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 
@@ -39,3 +40,15 @@ def test_building_a_model_imports_only_its_own_libraries():
             "print(sorted(k for k in ('lightgbm', 'torch') if k in sys.modules))")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_isolating_process_never_loads_pytorch():
+    # With PyTorch isolated, the main process detects the device and seeds the
+    # RNGs without importing PyTorch, because it may run LightGBM.
+    code = ("import sys; from forecast_lab.device import system_profile; "
+            "from forecast_lab.runner import set_seed; "
+            "p = system_profile(); set_seed(0); print(p.isolate_torch, 'torch' in sys.modules)")
+    env = {**os.environ, "FORECAST_LAB_ISOLATE": "1"}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         check=True, env=env)
+    assert out.stdout.strip() == "True False"
